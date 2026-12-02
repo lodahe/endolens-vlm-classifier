@@ -21,6 +21,22 @@ Open http://127.0.0.1:7860 or the address printed by Gradio. Upload a JPG or PNG
 - The score is the mean log-probability of generated non-special tokens. Notebook 12 selected the published threshold of `-0.0176234495` on validation. The stored value is rounded to the precision printed by the notebook.
 - Inference latency includes image preprocessing, generation, and scoring, with CUDA synchronization. Upload, queue wait, display, and first-request model loading are excluded. Model-load time is reported separately when applicable.
 
+## Video annotation
+
+EndoLens also annotates GI endoscopy videos using the existing 23-class LoRA model. Adaptive frame sampling and Top-2 predictions produce timestamped anatomical landmarks and pathological findings. A clickable, color-coded timeline supports segment playback, manual review, and JSON export.
+
+EndoLens 复用现有 23 类 LoRA 模型，通过自适应抽帧和 Top-2 预测自动标注消化道内镜视频，输出带起止时间的解剖部位与病理发现，并提供可点击的彩色时间轴、分段播放、人工复核和 JSON 导出。
+
+From the repository root, with the model dependencies installed:
+
+```powershell
+conda activate vlm
+python -m pip install -r video_app/requirements.txt
+python video_app/main.py --open
+```
+
+Open [the local video app](http://127.0.0.1:7861/) and upload an AVI or H.264 MP4. See the [video app guide](video_app/README.md) for sampling behavior and HyperKvasir video downloads.
+
 ## Local dependencies
 
 | Path relative to repo root | Purpose |

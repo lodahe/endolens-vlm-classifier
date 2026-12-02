@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Endoscopy Video Archive</title>
+<style>
+:root{color-scheme:dark;--bg:#101516;--panel:#182022;--line:#344244;--muted:#a8b7b8;--teal:#70dbca;--rose:#ff9c9e;--amber:#f4c478;--text:#f1f5f4}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}main{max-width:1350px;margin:auto;padding:32px clamp(16px,4vw,60px)}header{border-bottom:1px solid var(--line);padding-bottom:16px}h1{font-size:clamp(27px,4vw,43px);letter-spacing:-.05em;margin:0}h2{font-size:16px;margin:0 0 12px}p{margin:5px 0;color:var(--muted)}form{display:flex;flex-wrap:wrap;align-items:end;gap:14px;margin:24px 0 12px}label{display:grid;gap:6px;color:var(--muted)}button,select,input::file-selector-button{border:1px solid var(--line);border-radius:8px;background:#253033;color:var(--text);padding:9px 13px;font:inherit}button,input::file-selector-button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button.primary{background:var(--teal);color:#102321;font-weight:700}.layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(260px,1fr);gap:18px;margin-top:16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}.screen{display:grid;place-items:center;background:#080b0c;border-radius:9px;min-height:240px;overflow:hidden}video{display:block;width:100%;max-height:58vh}.controls{display:flex;align-items:center;gap:12px;margin:12px 0}.track{position:relative;flex:1;height:22px;display:flex;align-items:center}.track input{width:100%;margin:0;accent-color:var(--teal);position:relative;z-index:1}.ticks{position:absolute;inset:0 7px;pointer-events:none;z-index:2}.ticks i{position:absolute;top:0;height:5px;border-left:1px solid #f1f5f4}.mono,time{font:12px ui-monospace,monospace;white-space:nowrap}.lane{position:relative;height:24px;background:#252e30;border-radius:4px;margin:3px 0 9px;overflow:hidden}.lane button{position:absolute;top:0;height:100%;border:0;border-radius:0;padding:0;min-width:1px;box-shadow:inset -1px 0 #182022}.lane button:focus-visible{outline:2px solid white;z-index:2}.lane .marker{position:absolute;top:0;bottom:0;border-left:2px solid white;pointer-events:none;z-index:3}.lane-label{font-size:12px;color:var(--muted)}.legend{font-size:12px;color:var(--muted);margin:4px 0}.legend span{margin-right:12px;white-space:nowrap}.list{max-height:62vh;overflow:auto}.row{display:grid;text-align:left;gap:4px;width:100%;margin:0 0 6px;background:#20292b}.row.active{border-color:var(--teal)}.row small{color:var(--muted)}.row strong{overflow-wrap:anywhere}.aside-header{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:10px}.aside-header h2{margin:0}progress{width:100%;height:7px;accent-color:var(--teal)}[hidden]{display:none!important}@media(max-width:850px){.layout{grid-template-columns:1fr}.screen{min-height:180px}}
+</style></head>
+<body><main>
+<header><h1>Endoscopy Video Archive</h1><p>Review anatomical landmarks and visible findings across an endoscopy video.</p></header>
+<form id="upload"><label>Endoscopy video<input id="file" name="video" type="file" accept="video/*,.mp4,.mov,.avi,.mkv" required></label><label>Coarse sampling<select name="fps"><option value=".5">0.5 fps</option><option value="1" selected>1 fps</option><option value="2">2 fps</option></select></label><button class="primary" id="run">Analyze video</button></form>
+<p id="status" role="status" aria-live="polite">Select a video to begin. AVI uploads get an automatic MP4 preview.</p><progress id="progress" hidden></progress>
+<div class="layout"><section class="panel" aria-label="Video player">
+<div class="screen"><p id="placeholder">Video preview</p><video id="video" playsinline preload="metadata" hidden></video></div>
+<div class="controls"><button id="play" disabled>Play</button><div class="track"><input id="seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Playback position" disabled><div id="ticks" class="ticks"></div></div><time id="clock">00:00.0 / 00:00.0</time></div>
+<div id="lanes" hidden><div class="lane-label">Anatomical landmarks</div><div class="lane" id="location"></div><div class="lane-label">Visible findings</div><div class="lane" id="finding"></div><div class="legend" id="legend"></div></div>
+</section><aside class="panel"><div class="aside-header"><h2>Video segments</h2><button id="download" disabled>Export JSON</button></div><div id="segments" class="list"><p>Segments appear after analysis.</p></div></aside></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), seek = $('seek'), progress = $('progress');
+const landmarks = {'cecum':'#66d6c4','ileum':'#7eb0fb','pylorus':'#b7a0ea','z-line':'#98cf80','retroflex-stomach':'#efb38a','retroflex-rectum':'#d793c1'};
+const findingColors = {polyps:'#ff9c9e',barretts:'#ed92d9','barretts-short-segment':'#c595e3','esophagitis-a':'#feae91','esophagitis-b-d':'#fb896f',hemorrhoids:'#e6aecc'};
+const colors = {finding:'#fac3a6', review:'#f4c478', unreadable:'#778386', unknown:'#364446'};
+let source, result, active = -1, rowButtons = [], markers = [], clipEnd = null, pendingClip = null;
+const time = seconds => {
+  const tenths = Math.round(seconds * 10);
+  return String(Math.floor(tenths / 600)).padStart(2,'0') + ':' +
+    String(Math.floor(tenths / 10) % 60).padStart(2,'0') + '.' + (tenths % 10);
+};
+const display = label => label.replaceAll('-', ' ');
+const jump = position => { if (Number.isFinite(video.duration)) video.currentTime = position; };
+function playVideo(){
+  video.play().catch(error => { $('status').textContent = 'Playback unavailable. ' + error.message; });
+}
+function playSegment(row){
+  if (!Number.isFinite(video.duration)) { pendingClip = row; return; }
+  clipEnd = Math.min(row.end_time, video.duration);
+  jump(row.start_time);
+  playVideo();
+}
+function updateTime(){
+  if (clipEnd !== null && video.currentTime >= clipEnd) {
+    const end = clipEnd;
+    clipEnd = null; video.pause(); jump(end);
+  }
+  const key = video.getAttribute('src');
+  if (key?.startsWith('/preview/') && video.readyState) {
+    try { sessionStorage.setItem(key, video.currentTime); } catch {}
+  }
+  const duration = Number.isFinite(video.duration) ? video.duration : 0;
+  seek.max = duration || 1;
+  seek.value = video.currentTime;
+  $('clock').textContent = time(video.currentTime) + ' / ' + time(duration);
+  if (!result) return;
+  const pct = Math.min(100, 100 * video.currentTime / result.duration);
+  markers.forEach(marker => marker.style.left = pct + '%');
+  const index = result.segments.findIndex(row => row.start_time <= video.currentTime && video.currentTime < row.end_time);
+  if (index !== active){
+    rowButtons[active]?.classList.remove('active');
+    rowButtons[index]?.classList.add('active');
+    active = index;
+  }
+}
+video.onloadedmetadata = () => {
+  seek.disabled = $('play').disabled = false;
+  if (pendingClip) {
+    const row = pendingClip; pendingClip = null; playSegment(row);
+  } else {
+    try {
+      const t = Number(sessionStorage.getItem(video.getAttribute('src')));
+      if (t > 0 && t < video.duration) jump(t);
+    } catch {}
+  }
+  updateTime();
+};
+video.ontimeupdate = updateTime;
+video.onplay = () => $('play').textContent = 'Pause';
+video.onpause = () => $('play').textContent = 'Play';
+video.onerror = () => { if(video.getAttribute('src')) $('status').textContent = 'Preview failed to play.'; };
+$('play').onclick = () => { clipEnd = null; if (video.paused) playVideo(); else video.pause(); };
+seek.oninput = () => { clipEnd = null; jump(Number(seek.value)); };
+function clearResults(){
+  clipEnd = null; pendingClip = null;
+  result = null; active = -1; rowButtons = []; markers = [];
+  for (const id of ['location','finding','legend','segments','ticks']) $(id).replaceChildren();
+  $('lanes').hidden = true; $('download').disabled = true;
+}
+$('file').onchange = () => {
+  clearResults();
+  if (source) URL.revokeObjectURL(source);
+  video.pause(); seek.disabled = $('play').disabled = true;
+  const file = $('file').files[0];
+  source = file && /\.mp4$/i.test(file.name) ? URL.createObjectURL(file) : null;
+  video.hidden = !source; $('placeholder').hidden = !!source;
+  if (source) { video.src = source; $('status').textContent = 'Ready to analyze.'; }
+  else { video.removeAttribute('src'); video.load(); $('status').textContent = file ? 'Ready to analyze. The playback preview will appear after conversion.' : 'Select a video to begin.'; }
+};
+function render(data){
+  clearResults(); result = data;
+  const percent = seconds => 100 * seconds / data.duration + '%';
+  const legend = new Map();
+  let previous;
+  for (const row of data.segments){
+    const findings = row.findings.map(display).join(', ');
+    const review = row.review_candidates.map(display).join(', ');
+    const locationReview = row.location_review_candidates.map(display).join(', ');
+    const needsReview = row.status === 'REVIEW';
+    const findingName = findings || (row.status === 'UNREADABLE' ? 'Unreadable' : needsReview ? 'Review' : 'No confirmed finding');
+    const locationName = row.location === 'UNKNOWN' ? 'Unknown location' : display(row.location);
+    const locationColor = landmarks[row.location] || colors.unknown;
+    const findingColor = findings ? findingColors[row.findings[0]] || colors.finding : row.status === 'UNREADABLE' ? colors.unreadable : needsReview ? colors.review : colors.unknown;
+    legend.set(locationName, locationColor);
+    legend.set(findingName, findingColor);
+    const range = time(row.start_time) + ' – ' + time(row.end_time);
+    for (const [id,label,color] of [['location',locationName,locationColor],['finding',findingName,findingColor]]){
+      const bar = document.createElement('button');
+      bar.style.left = percent(row.start_time);
+      bar.style.width = percent(row.end_time - row.start_time);
+      bar.style.background = color;
+      bar.title = range + ' · ' + label;
+      bar.setAttribute('aria-label', bar.title);
+      bar.onclick = () => playSegment(row);
+      $(id).append(bar);
+    }
+    if (previous !== undefined) {
+      const tick = document.createElement('i');
+      tick.style.left = percent(row.start_time);
+      $('ticks').append(tick);
+    }
+    previous = row;
+    const item = document.createElement('button');
+    item.className = 'row';
+    const stamp = document.createElement('span'), title = document.createElement('strong'), detail = document.createElement('small');
+    stamp.className = 'mono'; stamp.textContent = range;
+    title.textContent = locationName + ' · ' + findingName;
+    detail.textContent = [review && ('Finding candidates: ' + review), locationReview && ('Location candidates: ' + locationReview), findings && 'Bounds from observed positive frames',
+      row.status === 'UNREADABLE' && 'Frame quality insufficient'].filter(Boolean).join(' · ');
+    item.append(stamp,title,detail);
+    item.onclick = () => playSegment(row);
+    if (needsReview) detail.append(' · Play review segment');
+    $('segments').append(item); rowButtons.push(item);
+  }
+  for (const [label,color] of legend){
+    const item = document.createElement('span');
+    const dot = document.createElement('b');
+    dot.textContent = '● '; dot.style.color = color;
+    item.append(dot, label); $('legend').append(item);
+  }
+  markers = ['location','finding'].map(id => {
+    const marker = document.createElement('i'); marker.className = 'marker'; $(id).append(marker); return marker;
+  });
+  $('lanes').hidden = false; $('download').disabled = false; updateTime();
+}
+$('download').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
+  const link = document.createElement('a'); link.href = url; link.download = 'video-annotations.json'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+async function followAnalysis(){
+  while (true){
+    const response = await fetch('/status', {cache:'no-store'});
+    if (!response.ok) throw Error('Unable to read analysis status.');
+    const state = await response.json();
+    if (state.preview_url && video.getAttribute('src') !== state.preview_url){
+      video.src = state.preview_url; video.hidden = false; $('placeholder').hidden = true;
+    }
+    if (state.status === 'idle') return;
+    if (state.status === 'error') throw Error(state.error);
+    if (state.status === 'complete'){
+      render(state.result);
+      $('status').textContent = state.result.inference_frames + ' scored frames · ' + state.result.elapsed_seconds + ' s processing';
+      return;
+    }
+    progress.hidden = false;
+    $('status').textContent = state.phase + (state.total ? ' · ' + state.done + ' / ' + state.total : '');
+    if (state.total) { progress.max = state.total; progress.value = state.done; }
+    else progress.removeAttribute('value');
+    await new Promise(resolve => setTimeout(resolve,700));
+  }
+}
+async function monitor(upload){
+  $('run').disabled = $('file').disabled = true;
+  try {
+    if (upload) {
+      const response = await fetch('/run', {method:'POST',body:upload});
+      if (!response.ok) throw Error((await response.json()).detail || 'Upload failed');
+    }
+    await followAnalysis();
+  } catch(error){
+    $('status').textContent = error.message;
+  } finally {
+    progress.hidden = true; $('run').disabled = $('file').disabled = false;
+  }
+}
+$('upload').onsubmit = event => {
+  event.preventDefault();
+  const upload = new FormData(event.currentTarget);
+  clearResults(); video.pause();
+  progress.hidden = false; progress.removeAttribute('value');
+  $('status').textContent = 'Uploading to the local app…';
+  monitor(upload);
+};
+monitor();
+</script></body></html>
